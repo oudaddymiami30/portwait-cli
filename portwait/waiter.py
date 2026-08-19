@@ -95,3 +95,42 @@ def probe_socket(target: Target, timeout: float) -> Tuple[str, str]:
         return "timeout", f"no answer in {timeout:.2f}s"
     except OSError as exc:
         return "refused", exc.strerror or exc.__class__.__name__
+
+
+def wait_for_port(
+    target: Target,
+    timeout: float = 30.0,
+    interval: float = 0.5,
+    factor: float = 2.0,
+    cap: float = 5.0,
+    probe: Probe = probe_socket,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Result:
+    """Poll ``target`` until it accepts a connection or ``timeout`` expires."""
+    if timeout < 0:
+        raise ValueError("timeout must not be negative")
+    if interval < 0:
+        raise ValueError("interval must not be negative")
+    if factor < 1:
+        raise ValueError("factor must be at least 1")
+    if cap <= 0:
+        raise ValueError("cap must be positive")
+
+    started = clock()
+    deadline = started + timeout
+    probe_timeout = max(0.05, min(interval if interval > 0 else 0.5, 2.0))
+    attempts: List[Attempt] = []
+    step = 0
+    while True:
+        status, detail = probe(target, probe_timeout)
+        elapsed = clock() - started
+        attempts.append(Attempt(len(attempts) + 1, round(elapsed, 3), status, detail))
+        if status == "open":
+            return Result(target, True, round(elapsed, 3), attempts)
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return Result(target, False, round(clock() - started, 3), attempts)
+        delay = backoff_delay(interval, factor, cap, step)
+        sleep(min(max(delay, 0.01), remaining))
+        step += 1
